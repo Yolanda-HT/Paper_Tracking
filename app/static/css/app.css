@@ -1303,23 +1303,31 @@ mark.hl-pink   { background: rgba(251, 207, 232, 0.88); color: #0f172a; }
   color: var(--text-muted);
 }
 
-/* Library Card Reading Progress Bar */
-.card-read-progress {
-  margin: 0 0 12px;
-  padding: 8px 11px;
-  border-radius: 9px;
+/* Library Card Compact Reading Progress Widget */
+.card-read-progress-pill {
+  gap: 6px;
+  padding: 3px 9px;
   background: var(--bg);
-  border: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
 }
-.card-read-progress-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
+.mini-progress-track {
+  display: inline-block;
+  width: 54px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.mini-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--success);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+.mini-progress-pct {
+  font-size: 11px;
+  font-weight: 600;
   color: var(--text-muted);
 }
 

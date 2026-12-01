@@ -774,6 +774,12 @@
         <div class="paper-card-top">
           ${p.journal || p.published_year ? `<span class="chip chip-primary">${esc(p.journal || "Preprint")}${p.published_year ? ` · ${p.published_year}` : ""}</span>` : ""}
           <span class="chip ${p.reading_status === "done" ? "chip-success" : ""}">${esc(STATUS_LABELS[p.reading_status] || p.reading_status)}</span>
+          ${showReadingBar ? `
+            <span class="chip card-read-progress-pill" title="Your reading progress: ${rp.read_count} of ${rp.total_count} paragraphs (${rp.percent}%)">
+              <span class="mini-progress-track"><span class="mini-progress-fill" style="width:${rp.percent}%"></span></span>
+              <span class="mini-progress-pct">${rp.percent}%</span>
+            </span>
+          ` : ""}
           ${p.ingestion_status === "needs_pdf" ? `<span class="chip chip-warn">PDF Needed for Breakdown</span>` : ""}
         </div>
 
@@ -788,18 +794,6 @@
           </div>
         ` : ""}
         ${p.tldr ? `<p class="paper-tldr-preview">${esc(p.tldr)}</p>` : ""}
-
-        ${showReadingBar ? `
-          <div class="card-read-progress" title="Your personal reading progress: ${rp.read_count} of ${rp.total_count} paragraphs read">
-            <div class="card-read-progress-head">
-              <span>📖 Reading Progress</span>
-              <span><strong>${rp.read_count} / ${rp.total_count}</strong> paragraphs (${rp.percent}%)</span>
-            </div>
-            <div class="read-progress-track">
-              <div class="read-progress-fill" style="width:${rp.percent}%"></div>
-            </div>
-          </div>
-        ` : ""}
 
         <div class="paper-card-tags">
           ${(p.group_keys || []).map((g) => `
