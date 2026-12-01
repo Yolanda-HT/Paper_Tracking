@@ -1,0 +1,38 @@
+# Fly.io configuration for PaperTrack
+# Deploy:
+#   fly apps create <your-unique-app-name>   (or update `app` below)
+#   fly secrets set APP_SECRET_KEY=... DATABASE_URL=... SUPABASE_URL=... \
+#     SUPABASE_SERVICE_ROLE_KEY=... GEMINI_API_KEY=... ADMIN_EMAIL=... ADMIN_PASSWORD=... ADMIN_NAME=...
+#   fly deploy
+
+app = "papertrack-hub"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+  COOKIE_SECURE = "true"
+  GEMINI_MODEL = "gemini-2.5-flash"
+  SUPABASE_FIGURES_BUCKET = "paper-figures"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+    method = "GET"
+    path = "/api/health"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "1gb"
