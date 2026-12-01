@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PaperSynthesis",
+  "description": "Structured deep technical synthesis of a scientific paper for Immunology, Vaccinology, NGS, ML, Protein Language Models, AI, and Computational Biology.",
+  "type": "object",
+  "required": [
+    "metadata",
+    "executive_summary",
+    "methodology",
+    "figures_and_tables",
+    "critical_appraisal",
+    "resources"
+  ],
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": [
+        "title",
+        "authors",
+        "paper_type",
+        "domain_tags",
+        "suggested_topics",
+        "suggested_local_filename"
+      ],
+      "properties": {
+        "title": { "type": "string" },
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "institutions"],
+            "properties": {
+              "name": { "type": "string" },
+              "institutions": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "is_corresponding": { "type": "boolean" }
+            }
+          }
+        },
+        "journal": { "type": ["string", "null"] },
+        "journal_abbreviation": {
+          "type": ["string", "null"],
+          "description": "Standard abbreviated journal/venue name with underscores (e.g., 'bioRxiv', 'Nat_Biotechnol', 'Nat_Immunol', 'Cell', 'Science')."
+        },
+        "year": { "type": ["integer", "null"] },
+        "doi": { "type": ["string", "null"] },
+        "arxiv_id": { "type": ["string", "null"] },
+        "biorxiv_id": { "type": ["string", "null"] },
+        "suggested_local_filename": {
+          "type": "string",
+          "description": "Standardized local PDF filename strictly formatted as YYYY_JOURNAL_NAME_ABBREVIATION_First_Author_Last_Name_Abbreviated_Title.pdf"
+        },
+        "paper_type": {
+          "type": "string",
+          "enum": ["wet_lab", "computational", "hybrid"]
+        },
+        "domain_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Immunology",
+              "Vaccinology",
+              "NGS",
+              "ML",
+              "Protein Language Model",
+              "AI",
+              "Computational Biology",
+              "Structural Biology",
+              "Other"
+            ]
+          }
+        },
+        "suggested_topics": {
+          "type": "array",
+          "description": "Fine-grained topic tags (e.g., 'Germinal Center B Cells', 'mRNA-LNP', 'scRNA-seq', 'Antibody Design', 'ESM-2').",
+          "items": { "type": "string" }
+        },
+        "custom_group_keys": {
+          "type": "array",
+          "description": "Optional user-defined project or interest group keys (e.g., 'TCR_Deorphanization', 'pLM_Vaccine_Project').",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "executive_summary": {
+      "type": "object",
+      "required": [
+        "tldr",
+        "knowledge_gap",
+        "hypothesis",
+        "key_contributions"
+      ],
+      "properties": {
+        "tldr": {
+          "type": "string",
+          "description": "Self-contained technical summary structured as nested Markdown bullet points (2-space indentation for sub-bullets): '- **Background (Challenge):** ...' (specific problem/bottleneck), '- **New Invention:** ...' with nested sub-bullets '  - **Method:** ...' (core experimental/computational approach) and '  - **Result:** ...' (headline quantitative/mechanistic findings), and '- **Significance:** ...' (broader scientific, translational, or methodological impact). Blend concise synthesized prose with direct verbatim citations/quotes where they add precision."
+        },
+        "knowledge_gap": {
+          "type": "string",
+          "description": "The specific biological or computational bottleneck prior work failed to solve."
+        },
+        "hypothesis": {
+          "type": "string",
+          "description": "Core scientific hypothesis or computational thesis tested."
+        },
+        "key_contributions": {
+          "type": "array",
+          "description": "List of key technical contributions. Each item MUST open with a crisp one-sentence high-level summary (e.g., bolded lead-in sentence) explaining what problem or need the contribution addresses, followed by concrete technical details and section/figure citations.",
+          "items": {
+            "type": "string",
+            "description": "Single technical contribution starting with a one-sentence high-level summary of what it addresses, followed by mechanistic/algorithmic specifics and citations."
+          },
+          "minItems": 2
+        }
+      }
+    },
+    "methodology": {
+      "type": "object",
+      "properties": {
+        "experimental_and_ngs": {
+          "type": ["object", "null"],
+          "description": "Populate for wet_lab and hybrid papers; null for purely computational papers. Explicitly associate each model system, cohort, assay/readout, pipeline step, and control with the Figure(s)/Table(s)/Panel(s) where it is used.",
+          "properties": {
+            "model_systems_and_cohorts": {
+              "type": "string",
+              "description": "Species, strains, cell lines, human cohort size (n), demographics, inclusion criteria, antigens/immunogens, adjuvants, and dosing/prime-boost schedules. Explicitly associate each model system, cohort, and regimen with its corresponding Figure(s)/Table(s)/Panel(s) (e.g., '(Fig. 1A–C, Extended Data Fig. 2)')."
+            },
+            "assays_and_readouts": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Specific assays (e.g., pseudovirus neutralization, ELISA, CyTOF/flow cytometry, ELISpot, scRNA-seq, BCR/TCR repertoire sequencing, spatial transcriptomics), each explicitly tagged with the Figure(s)/Table(s)/Panel(s) where it is used or shown."
+            },
+            "ngs_and_bioinformatics_pipeline": {
+              "type": ["string", "null"],
+              "description": "Sequencing platform, library prep, alignment/reference genome, QC thresholds, normalization, batch correction, and differential/clonotype analysis tools, with explicit references to the associated Figure(s)/Table(s)/Panel(s)."
+            },
+            "controls_and_statistics": {
+              "type": "string",
+              "description": "Positive/negative/isotype controls, blinding/randomization, statistical tests, and multiple-testing corrections, explicitly linked to the relevant Figure(s)/Table(s)/Panel(s)."
+            }
+          }
+        },
+        "computational_and_ml": {
+          "type": ["object", "null"],
+          "description": "Populate for computational and hybrid papers; null for purely wet-lab papers. Explicitly associate each model component, dataset/split, baseline, and ablation with the Figure(s)/Table(s)/Panel(s) where it appears.",
+          "properties": {
+            "task_formulation": {
+              "type": "string",
+              "description": "Formal input/output definition and biological/ML problem statement, citing the Figure(s)/Table(s) illustrating the task or workflow."
+            },
+            "architecture_and_representations": {
+              "type": "string",
+              "description": "Model backbone, tokenization, sequence/structure embeddings, attention/equivariant layers, parameter scale, and pretrained checkpoints used, associated with the relevant Figure(s)/Table(s) (e.g., '(Fig. 1, Extended Data Fig. 1)')."
+            },
+            "training_objective_and_losses": {
+              "type": "string",
+              "description": "Loss functions (use LaTeX where helpful), pretraining/fine-tuning/RLHF/DPO objectives, optimization hyperparameters, referencing any associated Figure(s)/Table(s)."
+            },
+            "datasets_and_leakage_controls": {
+              "type": "string",
+              "description": "Training/validation/test datasets, sequence-identity clustering cutoffs (e.g., MMseqs2 30%/50%), structural/temporal splits, and data leakage safeguards, explicitly associated with the Figure(s)/Table(s) evaluated on each dataset/split."
+            },
+            "baselines_and_metrics": {
+              "type": "string",
+              "description": "Compared baselines, ablation studies, and quantitative evaluation metrics, explicitly linked to the Figure(s)/Table(s)/Panel(s) reporting each comparison or ablation."
+            }
+          }
+        }
+      }
+    },
+    "figures_and_tables": {
+      "type": "array",
+      "description": "Comprehensive per-figure and per-table breakdown covering all main figures/tables and critical extended data/supplementary items.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "goal_and_takeaway",
+          "experiment_design",
+          "results"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Identifier such as 'Figure 1', 'Table 1', 'Extended Data Fig. 2'."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["figure", "table", "extended_data", "supplementary"]
+          },
+          "page_number": {
+            "type": ["integer", "null"],
+            "description": "1-based PDF page number where this figure or table graphic appears (used to extract and embed the visual)."
+          },
+          "image_path": {
+            "type": ["string", "null"],
+            "description": "Optional path to the extracted figure/table PNG image for embedding in local/Markdown views."
+          },
+          "title": {
+            "type": "string",
+            "description": "Concise descriptive title of the figure or table."
+          },
+          "goal_and_takeaway": {
+            "type": "string",
+            "description": "What specific sub-hypothesis or question this figure/table tests and the bottom-line takeaway."
+          },
+          "experiment_design": {
+            "type": "string",
+            "description": "Exact experimental or computational design for this figure/table: groups, controls, sample sizes (n), timepoints, assays, or datasets/splits/ablations/baselines."
+          },
+          "results": {
+            "type": "string",
+            "description": "Detailed quantitative and mechanistic results (fold-changes, IC50, titers, AUROC, Spearman rho, p-values, negative controls)."
+          },
+          "panels": {
+            "type": "array",
+            "description": "Optional panel-by-panel breakdown for multi-panel figures (e.g., 1A, 1B, 1C).",
+            "items": {
+              "type": "object",
+              "required": ["panel_label", "summary"],
+              "properties": {
+                "panel_label": { "type": "string" },
+                "summary": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "critical_appraisal": {
+      "type": "object",
+      "required": [
+        "strengths",
+        "limitations_and_caveats",
+        "open_questions"
+      ],
+      "properties": {
+        "strengths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "limitations_and_caveats": {
+          "type": "array",
+          "description": "Include both author-stated limitations and independent methodological critiques (e.g., homology leakage, batch effects, small n, translatability).",
+          "items": { "type": "string" }
+        },
+        "open_questions": {
+          "type": "array",
+          "description": "Unanswered scientific questions and natural follow-up experiments or computational extensions.",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "code_repos": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "datasets_and_accessions": {
+          "type": "array",
+          "description": "GEO, SRA, ENA, BioProject, PDB, Zenodo, or benchmark dataset identifiers.",
+          "items": { "type": "string" }
+        },
+        "model_weights": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "key_references": {
+          "type": "array",
+          "description": "3-5 most foundational or directly relevant cited papers worth reading next.",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

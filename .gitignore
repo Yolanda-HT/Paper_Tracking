@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Paper Tracker local data & secrets (NEVER commit to public repo)
+.env.local
+.env.*.local
+data/
+*.pdf
+*.db
+*.sqlite
+*.sqlite3
+
