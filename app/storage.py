@@ -257,6 +257,17 @@ class FigureStorage:
     def _object_key(self, paper_id: str, filename: str) -> str:
         return f"{_validate_segment(paper_id)}/{_validate_segment(filename)}"
 
+    @staticmethod
+    def _supabase_auth_headers(key: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+        """Support both modern Supabase `sb_secret_...` keys (apikey header only) and legacy JWT service_role keys."""
+        clean_key = key.strip()
+        headers: dict[str, str] = {"apikey": clean_key}
+        if not clean_key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {clean_key}"
+        if extra:
+            headers.update(extra)
+        return headers
+
     async def save_png(
         self,
         paper_id: str,
@@ -272,12 +283,10 @@ class FigureStorage:
                 f"{settings.supabase_url.rstrip('/')}/storage/v1/object/"
                 f"{settings.supabase_figures_bucket}/{key}"
             )
-            headers = {
-                "Authorization": f"Bearer {settings.supabase_service_role_key}",
-                "apikey": settings.supabase_service_role_key,
-                "Content-Type": "image/png",
-                "x-upsert": "true",
-            }
+            headers = self._supabase_auth_headers(
+                settings.supabase_service_role_key,
+                {"Content-Type": "image/png", "x-upsert": "true"},
+            )
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, content=png_bytes, headers=headers)
                 resp.raise_for_status()
@@ -304,10 +313,7 @@ class FigureStorage:
                 f"{settings.supabase_url.rstrip('/')}/storage/v1/object/authenticated/"
                 f"{settings.supabase_figures_bucket}/{key}"
             )
-            headers = {
-                "Authorization": f"Bearer {settings.supabase_service_role_key}",
-                "apikey": settings.supabase_service_role_key,
-            }
+            headers = self._supabase_auth_headers(settings.supabase_service_role_key)
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code == 404:
@@ -343,11 +349,10 @@ class FigureStorage:
                 f"{settings.supabase_url.rstrip('/')}/storage/v1/object/"
                 f"{settings.supabase_figures_bucket}"
             )
-            headers = {
-                "Authorization": f"Bearer {settings.supabase_service_role_key}",
-                "apikey": settings.supabase_service_role_key,
-                "Content-Type": "application/json",
-            }
+            headers = self._supabase_auth_headers(
+                settings.supabase_service_role_key,
+                {"Content-Type": "application/json"},
+            )
             prefixes = [f"{safe_id}/{_validate_segment(fn)}" for fn in filenames]
             async with httpx.AsyncClient(timeout=20.0) as client:
                 await client.request("DELETE", url, json={"prefixes": prefixes}, headers=headers)
