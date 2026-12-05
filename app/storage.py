@@ -333,6 +333,65 @@ class FigureStorage:
                 return path.read_bytes()
         return None
 
+    async def save_pdf(
+        self,
+        paper_id: str,
+        pdf_bytes: bytes,
+        *,
+        folder_name: str | None = None,
+    ) -> None:
+        """Store a paper's PDF in private Supabase Storage (cloud) or local data/<folder>/<folder>.pdf."""
+        key = self._object_key(paper_id, "paper.pdf")
+        settings = get_settings()
+        if settings.use_supabase_storage:
+            url = (
+                f"{settings.supabase_url.rstrip('/')}/storage/v1/object/"
+                f"{settings.supabase_figures_bucket}/{key}"
+            )
+            headers = self._supabase_auth_headers(
+                settings.supabase_service_role_key,
+                {"Content-Type": "application/pdf", "x-upsert": "true"},
+            )
+            async with httpx.AsyncClient(timeout=90.0) as client:
+                resp = await client.post(url, content=pdf_bytes, headers=headers)
+                resp.raise_for_status()
+            return
+
+        target_folder = folder_name or paper_id
+        self.ensure_paper_folder(target_folder)
+        self.local_pdf_path(target_folder).write_bytes(pdf_bytes)
+
+    async def read_pdf(
+        self,
+        paper_id: str,
+        *,
+        folder_name: str | None = None,
+    ) -> bytes | None:
+        """Read a paper's PDF from private Supabase Storage (cloud) or local data/<folder>/<folder>.pdf."""
+        key = self._object_key(paper_id, "paper.pdf")
+        settings = get_settings()
+        if settings.use_supabase_storage:
+            url = (
+                f"{settings.supabase_url.rstrip('/')}/storage/v1/object/authenticated/"
+                f"{settings.supabase_figures_bucket}/{key}"
+            )
+            headers = self._supabase_auth_headers(settings.supabase_service_role_key)
+            async with httpx.AsyncClient(timeout=90.0) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 404:
+                    return None
+                resp.raise_for_status()
+                return resp.content
+
+        candidates = []
+        if folder_name:
+            candidates.append(self.local_pdf_path(folder_name))
+        candidates.append(self.local_pdf_path(paper_id))
+        for path in candidates:
+            if path.exists():
+                return path.read_bytes()
+        return None
+
     async def delete_paper_assets(
         self,
         paper_id: str,
@@ -343,8 +402,8 @@ class FigureStorage:
         safe_id = _validate_segment(paper_id)
         settings = get_settings()
         if settings.use_supabase_storage:
-            if not filenames:
-                return
+            prefixes = [f"{safe_id}/{_validate_segment(fn)}" for fn in (filenames or [])]
+            prefixes.append(f"{safe_id}/paper.pdf")
             url = (
                 f"{settings.supabase_url.rstrip('/')}/storage/v1/object/"
                 f"{settings.supabase_figures_bucket}"
@@ -353,7 +412,6 @@ class FigureStorage:
                 settings.supabase_service_role_key,
                 {"Content-Type": "application/json"},
             )
-            prefixes = [f"{safe_id}/{_validate_segment(fn)}" for fn in filenames]
             async with httpx.AsyncClient(timeout=20.0) as client:
                 await client.request("DELETE", url, json={"prefixes": prefixes}, headers=headers)
             return

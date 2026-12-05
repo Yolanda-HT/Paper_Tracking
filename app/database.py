@@ -46,6 +46,9 @@ def init_db(target_engine=None) -> None:
         if "deep_dives_json" not in pcols:
             with eng.begin() as conn:
                 conn.execute(text("ALTER TABLE papers ADD COLUMN deep_dives_json JSON"))
+        if "has_pdf" not in pcols:
+            with eng.begin() as conn:
+                conn.execute(text("ALTER TABLE papers ADD COLUMN has_pdf BOOLEAN NOT NULL DEFAULT FALSE"))
 
 
 def get_db() -> Generator[Session, None, None]:

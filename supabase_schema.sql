@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS papers (
     reading_status VARCHAR(24) NOT NULL DEFAULT 'to_read',
     ingestion_status VARCHAR(24) NOT NULL DEFAULT 'ready',
     ingestion_message TEXT NOT NULL DEFAULT '',
+    has_pdf BOOLEAN NOT NULL DEFAULT FALSE,
     synthesis_json JSONB,
     deep_dives_json JSONB,
     uploaded_by VARCHAR(36) NOT NULL REFERENCES users(id),
@@ -134,4 +135,16 @@ CREATE TABLE IF NOT EXISTS synthesis_corrections (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (paper_id, field_path)
+);
+
+CREATE TABLE IF NOT EXISTS access_rules (
+    id VARCHAR(36) PRIMARY KEY,
+    scope_type VARCHAR(20) NOT NULL,
+    scope_value VARCHAR(200) NOT NULL,
+    display_label VARCHAR(200) NOT NULL DEFAULT '',
+    is_restricted BOOLEAN NOT NULL DEFAULT TRUE,
+    allowed_user_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_by VARCHAR(36) REFERENCES users(id),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (scope_type, scope_value)
 );

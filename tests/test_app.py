@@ -420,6 +420,152 @@ def test_papers_group_keys_private_figures_notes_comments_and_permissions(client
     assert client.delete(f"/api/papers/{paper_id}").status_code == 403
 
 
+def test_pdf_sharing_and_admin_topic_group_permissions(client: TestClient):
+    tiny_png_b64 = base64.b64encode(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfeA\xe2&\x05\x00\x00\x00\x00IEND\xaeB`\x82"
+    ).decode("ascii")
+
+    # Admin creates invite for Alice and Bob
+    assert _login(client, "admin@papertrack.local", "papertrack-dev-admin").status_code == 200
+    inv_code = client.post("/api/admin/invites", json={"label": "Team", "max_uses": 2}).json()["invite"]["code"]
+
+    # Create two group keys: RePLiCA and Fertility
+    g_rep = client.post("/api/groups", json={"name": "RePLiCA", "color": "#4f46e5"}).json()["group"]["id"]
+    g_fert = client.post("/api/groups", json={"name": "Fertility", "color": "#ec4899"}).json()["group"]["id"]
+
+    # Import Paper A (RePLiCA / LINC-seq) and Paper B (Fertility / IVF Protocol)
+    p_a = client.post(
+        "/api/papers/import-synthesis",
+        json={
+            "synthesis": {
+                "metadata": {
+                    "title": "LINC-seq TCR Pairing Paper",
+                    "authors": [{"name": "Liu"}],
+                    "journal": "bioRxiv",
+                    "year": 2026,
+                    "suggested_topics": ["LINC-seq"],
+                },
+                "executive_summary": {"tldr": "Public team paper."},
+                "figures_and_tables": [{"id": "Figure 1", "title": "Fig 1", "image_path": "Fig1.png"}],
+            },
+            "group_key_ids": [g_rep],
+            "figures_base64": {"Fig1.png": tiny_png_b64},
+        },
+    ).json()["paper"]
+
+    p_b = client.post(
+        "/api/papers/import-synthesis",
+        json={
+            "synthesis": {
+                "metadata": {
+                    "title": "IVF Antagonist Protocol Study",
+                    "authors": [{"name": "Smith"}],
+                    "journal": "Fertility and Sterility",
+                    "year": 2025,
+                    "suggested_topics": ["IVF Protocol"],
+                },
+                "executive_summary": {"tldr": "Restricted topic paper."},
+                "figures_and_tables": [{"id": "Figure 1", "title": "Fig 1", "image_path": "Fig1.png"}],
+            },
+            "group_key_ids": [g_fert],
+            "figures_base64": {"Fig1.png": tiny_png_b64},
+        },
+    ).json()["paper"]
+
+    # Attach shared PDFs to both papers via POST /api/papers/{id}/pdf
+    up_a = client.post(
+        f"/api/papers/{p_a['id']}/pdf",
+        files={"file": ("paper_a.pdf", b"%PDF-1.4 paper A content", "application/pdf")},
+    )
+    assert up_a.status_code == 200
+    assert up_a.json()["paper"]["has_pdf"] is True
+
+    up_b = client.post(
+        f"/api/papers/{p_b['id']}/pdf",
+        files={"file": ("paper_b.pdf", b"%PDF-1.4 paper B content", "application/pdf")},
+    )
+    assert up_b.status_code == 200
+    assert up_b.json()["paper"]["has_pdf"] is True
+
+    # Register Alice and Bob
+    client.post("/api/auth/logout")
+    alice = client.post(
+        "/api/auth/register",
+        json={"email": "alice2@lab.edu", "display_name": "Alice", "password": "strongpassword123", "invite_code": inv_code},
+    ).json()["user"]
+    client.post("/api/auth/logout")
+    bob = client.post(
+        "/api/auth/register",
+        json={"email": "bob2@lab.edu", "display_name": "Bob", "password": "strongpassword123", "invite_code": inv_code},
+    ).json()["user"]
+
+    # Non-admin cannot access admin permissions routes
+    assert client.get("/api/admin/permissions").status_code == 403
+
+    # Logged-out user cannot download shared PDF
+    client.post("/api/auth/logout")
+    assert client.get(f"/api/papers/{p_a['id']}/pdf").status_code == 401
+
+    # Admin restricts topic "IVF Protocol" to Alice ONLY
+    assert _login(client, "admin@papertrack.local", "papertrack-dev-admin").status_code == 200
+    perm_resp = client.put(
+        "/api/admin/permissions",
+        json={
+            "scope_type": "topic",
+            "scope_value": "IVF Protocol",
+            "display_label": "IVF Protocol",
+            "is_restricted": True,
+            "allowed_user_ids": [alice["id"]],
+        },
+    )
+    assert perm_resp.status_code == 200
+    assert perm_resp.json()["rule"]["is_restricted"] is True
+
+    # Bob can see Paper A + download its shared PDF, but Paper B + its PDF/figures/comments are strictly 403/hidden
+    client.post("/api/auth/logout")
+    assert _login(client, "bob2@lab.edu", "strongpassword123").status_code == 200
+    bob_lib = client.get("/api/papers").json()
+    assert [p["id"] for p in bob_lib["papers"]] == [p_a["id"]]
+    assert "IVF Protocol" not in bob_lib["facets"]["topics"]
+    assert client.get(f"/api/papers/{p_a['id']}/pdf").status_code == 200
+    assert client.get(f"/api/papers/{p_b['id']}").status_code == 403
+    assert client.get(f"/api/papers/{p_b['id']}/pdf").status_code == 403
+    assert client.get(f"/api/figures/{p_b['id']}/Fig1.png").status_code == 403
+    assert client.post(f"/api/papers/{p_b['id']}/comments", json={"body_md": "sneak"}).status_code == 403
+
+    # Alice IS allowed on "IVF Protocol" -> sees both papers and can open Paper B's shared PDF & figures
+    client.post("/api/auth/logout")
+    assert _login(client, "alice2@lab.edu", "strongpassword123").status_code == 200
+    alice_lib = client.get("/api/papers").json()
+    assert {p["id"] for p in alice_lib["papers"]} == {p_a["id"], p_b["id"]}
+    assert client.get(f"/api/papers/{p_b['id']}/pdf").status_code == 200
+    assert client.get(f"/api/figures/{p_b['id']}/Fig1.png").status_code == 200
+
+    # Admin restricts group key "Fertility" to Admin-only (allowed_user_ids=[]) -> Alice now loses access to Paper B & Fertility group
+    client.post("/api/auth/logout")
+    assert _login(client, "admin@papertrack.local", "papertrack-dev-admin").status_code == 200
+    g_perm = client.put(
+        "/api/admin/permissions",
+        json={
+            "scope_type": "group_key",
+            "scope_value": g_fert,
+            "display_label": "Fertility",
+            "is_restricted": True,
+            "allowed_user_ids": [],
+        },
+    )
+    assert g_perm.status_code == 200
+    # Admin still sees both papers
+    assert len(client.get("/api/papers").json()["papers"]) == 2
+
+    client.post("/api/auth/logout")
+    assert _login(client, "alice2@lab.edu", "strongpassword123").status_code == 200
+    assert [p["id"] for p in client.get("/api/papers").json()["papers"]] == [p_a["id"]]
+    assert client.get(f"/api/papers/{p_b['id']}/pdf").status_code == 403
+    assert all(g["id"] != g_fert for g in client.get("/api/groups").json()["groups"])
+
+
 def test_real_pypdfium2_in_memory_figure_extraction():
     import os
 

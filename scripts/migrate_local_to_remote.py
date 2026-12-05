@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Push local SQLite papers (syntheses, private figure PNGs, group keys, and deep dives)
+"""Push local SQLite papers (syntheses, private figure PNGs, shared PDFs, group keys, and deep dives)
 to a hosted PaperTrack server via its authenticated REST API.
-
-Raw PDFs are NEVER uploaded — they remain strictly on your local machine.
 
 Usage:
   .venv/bin/python scripts/migrate_local_to_remote.py \
-      --server https://your-app.onrender.com \
+      --server https://your-app.fly.dev \
       --token ptk_your_api_token_here
 """
 from __future__ import annotations
@@ -87,17 +85,18 @@ def migrate(server_url: str, api_token: str, dry_run: bool = False) -> None:
         remote_papers_resp = client.get(f"{base}/api/papers")
         remote_papers_resp.raise_for_status()
         remote_papers = remote_papers_resp.json().get("papers", [])
-        remote_by_doi = {p["doi"].strip().lower(): p["id"] for p in remote_papers if p.get("doi")}
-        remote_by_title = {p["title"].strip().lower(): p["id"] for p in remote_papers if p.get("title")}
+        remote_by_doi = {p["doi"].strip().lower(): p for p in remote_papers if p.get("doi")}
+        remote_by_title = {p["title"].strip().lower(): p for p in remote_papers if p.get("title")}
 
-        # 4. Push each local paper + figures + deep dives
+        # 4. Push each local paper + figures + shared PDF + deep dives
         for p in local_papers:
             folder = paper_folder_name(p.suggested_local_filename, p.id)
             doi_key = (p.doi or "").strip().lower()
             title_key = (p.title or "").strip().lower()
-            existing_remote_id = (doi_key and remote_by_doi.get(doi_key)) or remote_by_title.get(title_key)
+            existing_remote = (doi_key and remote_by_doi.get(doi_key)) or remote_by_title.get(title_key)
 
-            remote_id = existing_remote_id
+            remote_id = existing_remote["id"] if existing_remote else None
+            remote_has_pdf = bool(existing_remote.get("has_pdf")) if existing_remote else False
             if not remote_id:
                 if not p.synthesis_json:
                     print(f"  ! Skipping '{p.title[:50]}' (no synthesis_json)")
@@ -128,6 +127,17 @@ def migrate(server_url: str, api_token: str, dry_run: bool = False) -> None:
                 print(f"  + Uploaded paper: {p.title[:60]} ({len(figures_b64)} figures)")
             else:
                 print(f"  = Already exists remotely: {p.title[:60]} (id={remote_id})")
+
+            # Upload shared PDF if available locally and not yet on remote
+            local_pdf = figure_storage.local_pdf_path(folder)
+            if remote_id and not remote_has_pdf and local_pdf.exists():
+                with local_pdf.open("rb") as fh:
+                    pdf_resp = client.post(
+                        f"{base}/api/papers/{remote_id}/pdf",
+                        files={"file": (local_pdf.name, fh, "application/pdf")},
+                    )
+                pdf_resp.raise_for_status()
+                print(f"    -> Uploaded shared PDF: {local_pdf.name}")
 
             # Sync Deep Dives if present locally
             dds = _load_paper_deep_dives(p)

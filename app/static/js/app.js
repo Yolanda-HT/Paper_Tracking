@@ -640,7 +640,7 @@
                   <button class="filter-item ${f.group_key === g.id ? "active" : ""}" data-filter-key="group_key" data-filter-val="${esc(g.id)}">
                     <span class="filter-item-left">
                       <span class="dot" style="background:${esc(g.color)}"></span>
-                      <span>${esc(g.name)}</span>
+                      <span>${esc(g.name)}${g.is_restricted ? " 🔒" : ""}</span>
                     </span>
                     <span class="count-badge">${g.paper_count ?? 0}</span>
                   </button>
@@ -808,6 +808,7 @@
         <div class="paper-card-foot">
           <span>Added by <strong>${esc(p.uploaded_by_name)}</strong> · ${formatDate(p.created_at)}</span>
           <span>
+            ${p.has_pdf ? `📄 PDF · ` : ""}
             ${p.figure_count ? `🖼 ${p.figure_count} fig/table · ` : ""}
             ${p.deep_dive_count ? `🔬 ${p.deep_dive_count} deep dive${p.deep_dive_count === 1 ? "" : "s"} · ` : ""}
             💬 ${p.comment_count || 0} comment${p.comment_count === 1 ? "" : "s"}
@@ -838,7 +839,7 @@
                 <option value="${k}" ${p.reading_status === k ? "selected" : ""}>Status: ${lbl}</option>
               `).join("")}
             </select>
-            ${p.has_local_pdf ? `<a class="btn btn-sm" href="/api/papers/${esc(p.id)}/local-pdf" target="_blank" rel="noopener noreferrer" title="Open local PDF from your data/ folder">Open Local PDF 📄</a>` : ""}
+            ${p.has_pdf ? `<a class="btn btn-sm" href="/api/papers/${esc(p.id)}/pdf" target="_blank" rel="noopener noreferrer" title="Open shared PDF">Open PDF 📄</a>` : `<input type="file" id="attach-pdf-input" accept="application/pdf" style="display:none" /><button type="button" class="btn btn-sm" id="btn-attach-pdf" title="Upload PDF to share with authorized team members">+ Upload PDF 📄</button>`}
             ${p.publication_url ? `<a class="btn btn-sm btn-primary" href="${esc(p.publication_url)}" target="_blank" rel="noopener noreferrer">Open Official Link ↗</a>` : ""}
             <button class="btn btn-sm" id="btn-edit-paper">Edit Metadata</button>
             ${p.can_delete ? `<button class="btn btn-sm btn-danger" id="btn-delete-paper">Delete</button>` : ""}
@@ -1678,6 +1679,31 @@
     document.querySelectorAll("[data-copy-paper-id]").forEach((btn) => {
       btn.addEventListener("click", () => copyText(btn.dataset.copyPaperId, "Paper ID copied"));
     });
+
+    // Attach/share PDF on existing paper
+    const attachPdfBtn = document.getElementById("btn-attach-pdf");
+    const attachPdfInput = document.getElementById("attach-pdf-input");
+    if (attachPdfBtn && attachPdfInput) {
+      attachPdfBtn.addEventListener("click", () => attachPdfInput.click());
+      attachPdfInput.addEventListener("change", async () => {
+        const file = attachPdfInput.files?.[0];
+        if (!file) return;
+        attachPdfBtn.disabled = true;
+        attachPdfBtn.textContent = "Uploading PDF…";
+        try {
+          const fd = new FormData();
+          fd.append("file", file);
+          const data = await api(`/api/papers/${state.currentPaper.id}/pdf`, { method: "POST", body: fd });
+          state.currentPaper = data.paper;
+          toast("PDF uploaded and shared with authorized members", "success");
+          render();
+        } catch (err) {
+          toast(err.message, "error");
+          attachPdfBtn.disabled = false;
+          attachPdfBtn.textContent = "+ Upload PDF 📄";
+        }
+      });
+    }
 
     // Inline PDF upload on needs_pdf papers
     const inlineBtn = document.getElementById("btn-inline-upload-pdf");
@@ -3098,13 +3124,72 @@
     });
   }
 
-  // 5. Admin & Invites Modal
-  async function openAdminModal() {
-    const [invData, userData] = await Promise.all([api("/api/admin/invites"), api("/api/admin/users")]);
+  // 5. Admin — Invites, Members & Topic/Group Sharing Permissions Modal
+  async function openAdminModal(activeTab = "invites") {
+    const [invData, userData, permData] = await Promise.all([
+      api("/api/admin/invites"),
+      api("/api/admin/users"),
+      api("/api/admin/permissions"),
+    ]);
     const invites = invData.invites || [];
     const users = userData.users || [];
+    const members = permData.members || [];
+    const groupPerms = permData.group_keys || [];
+    const topicPerms = permData.topics || [];
+    const restrictedCount =
+      groupPerms.filter((g) => g.is_restricted).length +
+      topicPerms.filter((t) => t.is_restricted).length;
 
-    const bodyHtml = `
+    const renderPermRow = (item) => {
+      const allowedSet = new Set(item.allowed_user_ids || []);
+      const statusBadge = !item.is_restricted
+        ? `<span class="chip chip-success">All Members</span>`
+        : allowedSet.size === 0
+          ? `<span class="chip chip-warn">🔒 Admin Only</span>`
+          : `<span class="chip chip-primary">🔒 ${allowedSet.size} Member${allowedSet.size === 1 ? "" : "s"}</span>`;
+
+      return `
+        <details class="perm-row" data-perm-search="${esc((item.display_label || "").toLowerCase())}">
+          <summary class="perm-row-head">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
+              ${item.color ? `<span class="dot" style="background:${esc(item.color)}"></span>` : ""}
+              <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.display_label)}</strong>
+              <span class="field-hint">(${item.paper_count} paper${item.paper_count === 1 ? "" : "s"})</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              ${statusBadge}
+              <span class="btn btn-ghost btn-xs">Edit ▾</span>
+            </div>
+          </summary>
+          <form class="perm-row-form" data-scope-type="${esc(item.scope_type)}" data-scope-value="${esc(item.scope_value)}" data-display-label="${esc(item.display_label)}">
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;margin-bottom:10px;cursor:pointer">
+              <input type="checkbox" class="perm-restrict-toggle" ${item.is_restricted ? "checked" : ""} />
+              Restrict access (keep private from non-selected members)
+            </label>
+            <div class="perm-members-box" style="${item.is_restricted ? "" : "opacity:0.45;pointer-events:none"}">
+              ${members.length === 0 ? `
+                <div class="field-hint" style="margin-bottom:8px">No non-admin members registered yet. Restricting this keeps it <strong>Admin Only</strong>.</div>
+              ` : `
+                <div class="field-hint" style="margin-bottom:6px">Select members allowed to see papers with this ${item.scope_type === "group_key" ? "group key" : "topic"} (leave all unchecked for Admin Only):</div>
+                <div class="perm-member-list">
+                  ${members.map((m) => `
+                    <label class="perm-member-check">
+                      <input type="checkbox" class="perm-user-cb" value="${esc(m.id)}" ${allowedSet.has(m.id) ? "checked" : ""} />
+                      <span><strong>${esc(m.display_name)}</strong> <span class="field-hint">(${esc(m.email)})</span></span>
+                    </label>
+                  `).join("")}
+                </div>
+              `}
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:10px">
+              <button type="submit" class="btn btn-primary btn-xs">Save Permission</button>
+            </div>
+          </form>
+        </details>
+      `;
+    };
+
+    const invitesTabHtml = `
       <form id="create-invite-form" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border)">
         <h3 style="margin:0 0 10px;font-size:13px;text-transform:uppercase;color:var(--text-subtle)">Generate Invite Code</h3>
         <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px">
@@ -3160,7 +3245,38 @@
       </div>
     `;
 
-    showModal("Admin — Invite-Only Access & Members", bodyHtml, () => {
+    const permsTabHtml = `
+      <div class="field-hint" style="margin-bottom:14px;padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border)">
+        By default, all invited members can view every Project/Group Key and Topic. Restrict any item below to make it <strong>Admin Only</strong> or share it with <strong>selected members only</strong>. Papers tagged with a restricted group or topic (along with their PDFs &amp; figures) are completely hidden from unauthorized users.
+      </div>
+
+      <h3 style="margin:0 0 8px;font-size:13px;text-transform:uppercase;color:var(--text-subtle)">Project / Group Key Sharing (${groupPerms.length})</h3>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:18px">
+        ${groupPerms.map(renderPermRow).join("") || `<div class="field-hint">No group keys created yet.</div>`}
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <h3 style="margin:0;font-size:13px;text-transform:uppercase;color:var(--text-subtle)">Topic Sharing (${topicPerms.length})</h3>
+        <input id="perm-topic-search" class="input" type="search" placeholder="Filter topics…" style="width:220px;padding:5px 10px;font-size:12.5px" />
+      </div>
+      <div id="perm-topics-list" style="display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto">
+        ${topicPerms.map(renderPermRow).join("") || `<div class="field-hint">No topics yet.</div>`}
+      </div>
+    `;
+
+    const bodyHtml = `
+      <div class="seg-tabs" style="margin-bottom:16px">
+        <button type="button" class="seg-tab ${activeTab === "invites" ? "active" : ""}" data-admin-tab="invites">Invites &amp; Members</button>
+        <button type="button" class="seg-tab ${activeTab === "permissions" ? "active" : ""}" data-admin-tab="permissions">Sharing Permissions${restrictedCount ? ` (${restrictedCount} 🔒)` : ""}</button>
+      </div>
+      ${activeTab === "permissions" ? permsTabHtml : invitesTabHtml}
+    `;
+
+    showModal("Admin — Access & Sharing Permissions", bodyHtml, () => {
+      document.querySelectorAll("[data-admin-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => openAdminModal(btn.dataset.adminTab));
+      });
+
       document.getElementById("create-invite-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         try {
@@ -3173,7 +3289,7 @@
             },
           });
           toast(`Invite created: ${res.invite.code}`, "success");
-          openAdminModal();
+          openAdminModal("invites");
         } catch (err) {
           toast(err.message, "error");
         }
@@ -3187,7 +3303,52 @@
           try {
             await api(`/api/admin/invites/${btn.dataset.revokeInv}/revoke`, { method: "POST" });
             toast("Invite revoked", "success");
-            openAdminModal();
+            openAdminModal("invites");
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        });
+      });
+
+      // Permissions tab interactions
+      const topicSearch = document.getElementById("perm-topic-search");
+      if (topicSearch) {
+        topicSearch.addEventListener("input", () => {
+          const q = topicSearch.value.trim().toLowerCase();
+          document.querySelectorAll("#perm-topics-list .perm-row").forEach((row) => {
+            row.style.display = !q || (row.dataset.permSearch || "").includes(q) ? "" : "none";
+          });
+        });
+      }
+
+      document.querySelectorAll(".perm-row-form").forEach((form) => {
+        const toggle = form.querySelector(".perm-restrict-toggle");
+        const box = form.querySelector(".perm-members-box");
+        toggle?.addEventListener("change", () => {
+          if (box) {
+            box.style.opacity = toggle.checked ? "1" : "0.45";
+            box.style.pointerEvents = toggle.checked ? "auto" : "none";
+          }
+        });
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const isRestricted = Boolean(toggle?.checked);
+          const allowedIds = Array.from(form.querySelectorAll(".perm-user-cb:checked")).map((cb) => cb.value);
+          try {
+            await api("/api/admin/permissions", {
+              method: "PUT",
+              body: {
+                scope_type: form.dataset.scopeType,
+                scope_value: form.dataset.scopeValue,
+                display_label: form.dataset.displayLabel,
+                is_restricted: isRestricted,
+                allowed_user_ids: isRestricted ? allowedIds : [],
+              },
+            });
+            toast(`Updated sharing for "${form.dataset.displayLabel}"`, "success");
+            await loadLibrary();
+            render();
+            openAdminModal("permissions");
           } catch (err) {
             toast(err.message, "error");
           }

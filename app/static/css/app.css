@@ -1514,6 +1514,45 @@ mark.hl-pink   { background: rgba(251, 207, 232, 0.88); color: #0f172a; }
   font-size: 13px;
 }
 
+/* Admin Topic & Group Sharing Permissions */
+.perm-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.perm-row-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.perm-row-head::-webkit-details-marker { display: none; }
+.perm-row-head:hover { background: var(--surface-alt); }
+.perm-row-form {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.perm-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.perm-member-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
 /* Mobile Responsive */
 .mobile-only { display: none; }
 

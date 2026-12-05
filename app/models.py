@@ -113,6 +113,7 @@ class Paper(Base):
     reading_status: Mapped[str] = mapped_column(String(24), default="to_read", nullable=False)  # to_read | reading | done | revisit
     ingestion_status: Mapped[str] = mapped_column(String(24), default="ready", nullable=False)  # ready | needs_pdf | error
     ingestion_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    has_pdf: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     synthesis_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     deep_dives_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
@@ -253,3 +254,19 @@ class SynthesisCorrection(Base):
 
     paper: Mapped[Paper] = relationship("Paper", back_populates="corrections")
     author: Mapped[User] = relationship("User")
+
+
+class AccessRule(Base):
+    __tablename__ = "access_rules"
+    __table_args__ = (UniqueConstraint("scope_type", "scope_value", name="uq_access_rule_scope"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scope_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # "topic" | "group_key"
+    scope_value: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    display_label: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    is_restricted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allowed_user_ids_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )

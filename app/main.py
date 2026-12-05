@@ -31,6 +31,7 @@ from app.auth import (
 from app.config import get_settings
 from app.database import SessionLocal, get_db, init_db
 from app.models import (
+    AccessRule,
     Comment,
     GroupKey,
     Highlight,
@@ -162,6 +163,7 @@ class ImportSynthesisRequest(BaseModel):
     topics: list[str] = Field(default_factory=list)
     reading_status: str = "to_read"
     figures_base64: dict[str, str] = Field(default_factory=dict)
+    pdf_base64: str | None = None
 
 
 class UpdatePaperRequest(BaseModel):
@@ -220,6 +222,14 @@ class DeepDiveImportRequest(BaseModel):
     merge: bool = False
 
 
+class AccessRuleUpdateRequest(BaseModel):
+    scope_type: str = Field(pattern="^(topic|group_key)$")
+    scope_value: str = Field(min_length=1, max_length=200)
+    display_label: str = Field(default="", max_length=200)
+    is_restricted: bool = True
+    allowed_user_ids: list[str] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Serialization Helpers
 # ---------------------------------------------------------------------------
@@ -254,7 +264,11 @@ def _serialize_user(user: User) -> dict[str, Any]:
     }
 
 
-def _serialize_group(group: GroupKey, paper_count: int | None = None) -> dict[str, Any]:
+def _serialize_group(
+    group: GroupKey,
+    paper_count: int | None = None,
+    is_restricted: bool = False,
+) -> dict[str, Any]:
     data = {
         "id": group.id,
         "name": group.name,
@@ -263,10 +277,77 @@ def _serialize_group(group: GroupKey, paper_count: int | None = None) -> dict[st
         "created_by": group.created_by,
         "created_by_name": group.creator.display_name if group.creator else "Unknown",
         "created_at": group.created_at.isoformat() if group.created_at else None,
+        "is_restricted": is_restricted,
     }
     if paper_count is not None:
         data["paper_count"] = paper_count
     return data
+
+
+def _load_restricted_rules(db: Session) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Return (restricted_groups_map, restricted_topics_map) mapping scope_value -> allowed user IDs."""
+    rows = db.query(AccessRule).filter(AccessRule.is_restricted.is_(True)).all()
+    restricted_groups: dict[str, set[str]] = {}
+    restricted_topics: dict[str, set[str]] = {}
+    for r in rows:
+        allowed = {str(uid) for uid in (r.allowed_user_ids_json or []) if uid}
+        if r.scope_type == "group_key":
+            restricted_groups[r.scope_value] = allowed
+        elif r.scope_type == "topic":
+            restricted_topics[r.scope_value.strip().lower()] = allowed
+    return restricted_groups, restricted_topics
+
+
+def _can_user_access_group(user: User, group_id: str, restricted_groups: dict[str, set[str]]) -> bool:
+    if user.role == "admin":
+        return True
+    if group_id not in restricted_groups:
+        return True
+    return user.id in restricted_groups[group_id]
+
+
+def _can_user_access_topic(user: User, topic_name: str, restricted_topics: dict[str, set[str]]) -> bool:
+    if user.role == "admin":
+        return True
+    key = (topic_name or "").strip().lower()
+    if key not in restricted_topics:
+        return True
+    return user.id in restricted_topics[key]
+
+
+def _can_user_access_paper(
+    user: User,
+    paper: Paper,
+    restricted_groups: dict[str, set[str]],
+    restricted_topics: dict[str, set[str]],
+) -> bool:
+    if user.role == "admin":
+        return True
+    for link in (paper.group_links or []):
+        gid = link.group_key_id
+        if gid in restricted_groups and user.id not in restricted_groups[gid]:
+            return False
+    for t in (paper.topics_json or []):
+        tkey = str(t).strip().lower()
+        if tkey in restricted_topics and user.id not in restricted_topics[tkey]:
+            return False
+    return True
+
+
+def _require_paper_access(db: Session, user: User, paper_id: str) -> Paper:
+    paper = (
+        db.query(Paper)
+        .options(joinedload(Paper.group_links))
+        .filter(Paper.id == paper_id)
+        .first()
+    )
+    if not paper:
+        raise HTTPException(status_code=404, detail="Paper not found.")
+    if user.role != "admin":
+        rg, rt = _load_restricted_rules(db)
+        if not _can_user_access_paper(user, paper, rg, rt):
+            raise HTTPException(status_code=403, detail="You do not have permission to access this paper.")
+    return paper
 
 
 def _effective_reading_status(paper: Paper, viewer: User, status_map: dict[str, str] | None = None) -> str:
@@ -453,6 +534,10 @@ def _serialize_paper_summary(
     if read_count > total_count:
         total_count = read_count
     percent = round((read_count / total_count) * 100) if total_count > 0 else 0
+    folder = paper_folder_name(paper.suggested_local_filename, paper.id)
+    has_pdf = bool(getattr(paper, "has_pdf", False)) or (
+        not get_settings().use_supabase_storage and figure_storage.local_pdf_path(folder).exists()
+    )
 
     return {
         "id": paper.id,
@@ -466,7 +551,7 @@ def _serialize_paper_summary(
         "arxiv_id": paper.arxiv_id,
         "biorxiv_id": paper.biorxiv_id,
         "publication_url": paper.publication_url,
-        "paper_code": paper_folder_name(paper.suggested_local_filename, paper.id),
+        "paper_code": folder,
         "suggested_local_filename": paper.suggested_local_filename,
         "paper_type": paper.paper_type,
         "domain_tags": paper.domain_tags_json or [],
@@ -477,6 +562,7 @@ def _serialize_paper_summary(
             "total_count": total_count,
             "percent": percent,
         },
+        "has_pdf": has_pdf,
         "ingestion_status": paper.ingestion_status,
         "ingestion_message": paper.ingestion_message,
         "tldr": tldr,
@@ -576,11 +662,6 @@ def _serialize_paper_detail(
         }
         for cor in (paper.corrections or [])
     }
-    folder = paper_folder_name(paper.suggested_local_filename, paper.id)
-    has_local_pdf = (
-        not get_settings().use_supabase_storage
-        and figure_storage.local_pdf_path(folder).exists()
-    )
     base.update(
         {
             "synthesis": paper.synthesis_json,
@@ -590,7 +671,7 @@ def _serialize_paper_detail(
             "comments": comments,
             "highlights": highlights,
             "read_blocks": rb_list,
-            "has_local_pdf": has_local_pdf,
+            "has_local_pdf": base["has_pdf"],
             "can_delete": paper.uploaded_by == viewer.id or viewer.role == "admin",
         }
     )
@@ -702,7 +783,8 @@ async def _apply_pdf_breakdown(
     new_folder = paper_folder_name(local_filename, paper.id)
     if old_folder != new_folder:
         figure_storage.rename_paper_folder(old_folder, new_folder)
-    figure_storage.save_local_pdf(new_folder, pdf_bytes)
+    await figure_storage.save_pdf(paper.id, pdf_bytes, folder_name=new_folder)
+    paper.has_pdf = True
 
     # Extract figure/table PNGs from in-memory PDF and store in per-paper figures/ (or private cloud bucket)
     figures_list = synthesis.get("figures_and_tables") or []
@@ -914,19 +996,163 @@ def api_list_users(_admin: User = Depends(require_admin), db: Session = Depends(
     }
 
 
+@app.get("/api/admin/permissions")
+def api_admin_get_permissions(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    members = db.query(User).filter(User.role != "admin").order_by(User.display_name.asc()).all()
+    all_groups = db.query(GroupKey).order_by(GroupKey.name.asc()).all()
+    all_papers = db.query(Paper).options(joinedload(Paper.group_links)).all()
+    rules = db.query(AccessRule).all()
+
+    rule_map: dict[tuple[str, str], AccessRule] = {
+        (r.scope_type, r.scope_value): r for r in rules
+    }
+
+    group_counts: dict[str, int] = {}
+    topic_counts: dict[str, int] = {}
+    topic_labels: dict[str, str] = {}
+    for p in all_papers:
+        for link in (p.group_links or []):
+            group_counts[link.group_key_id] = group_counts.get(link.group_key_id, 0) + 1
+        seen_t: set[str] = set()
+        for t in (p.topics_json or []):
+            clean = str(t).strip()
+            low = clean.lower()
+            if clean and low not in seen_t:
+                seen_t.add(low)
+                topic_counts[low] = topic_counts.get(low, 0) + 1
+                topic_labels.setdefault(low, clean)
+
+    # Also include any topic that has an existing rule even if 0 papers currently use it
+    for r in rules:
+        if r.scope_type == "topic" and r.scope_value not in topic_labels:
+            topic_labels[r.scope_value] = r.display_label or r.scope_value
+            topic_counts.setdefault(r.scope_value, 0)
+
+    group_perms = []
+    for g in all_groups:
+        rule = rule_map.get(("group_key", g.id))
+        group_perms.append(
+            {
+                "scope_type": "group_key",
+                "scope_value": g.id,
+                "display_label": g.name,
+                "color": g.color,
+                "paper_count": group_counts.get(g.id, 0),
+                "is_restricted": bool(rule and rule.is_restricted),
+                "allowed_user_ids": list(rule.allowed_user_ids_json or []) if rule else [],
+            }
+        )
+
+    topic_perms = []
+    for low in sorted(topic_labels.keys(), key=lambda k: topic_labels[k].lower()):
+        rule = rule_map.get(("topic", low))
+        topic_perms.append(
+            {
+                "scope_type": "topic",
+                "scope_value": low,
+                "display_label": topic_labels[low],
+                "paper_count": topic_counts.get(low, 0),
+                "is_restricted": bool(rule and rule.is_restricted),
+                "allowed_user_ids": list(rule.allowed_user_ids_json or []) if rule else [],
+            }
+        )
+
+    return {
+        "members": [_serialize_user(m) for m in members],
+        "group_keys": group_perms,
+        "topics": topic_perms,
+    }
+
+
+@app.put("/api/admin/permissions")
+def api_admin_set_permission(
+    payload: AccessRuleUpdateRequest,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    scope_type = payload.scope_type.strip()
+    raw_val = payload.scope_value.strip()
+    scope_val = raw_val.lower() if scope_type == "topic" else raw_val
+    label = (payload.display_label or raw_val).strip()
+
+    existing = (
+        db.query(AccessRule)
+        .filter(AccessRule.scope_type == scope_type, AccessRule.scope_value == scope_val)
+        .first()
+    )
+
+    if not payload.is_restricted:
+        if existing:
+            db.delete(existing)
+            db.commit()
+        return {
+            "rule": {
+                "scope_type": scope_type,
+                "scope_value": scope_val,
+                "display_label": label,
+                "is_restricted": False,
+                "allowed_user_ids": [],
+            }
+        }
+
+    # Filter to valid user IDs
+    valid_ids = {
+        uid for (uid,) in db.query(User.id).filter(User.id.in_(payload.allowed_user_ids or [])).all()
+    }
+    clean_allowed = sorted(valid_ids)
+
+    if existing:
+        existing.is_restricted = True
+        existing.display_label = label
+        existing.allowed_user_ids_json = clean_allowed
+        existing.updated_by = admin.id
+        rule = existing
+    else:
+        rule = AccessRule(
+            scope_type=scope_type,
+            scope_value=scope_val,
+            display_label=label,
+            is_restricted=True,
+            allowed_user_ids_json=clean_allowed,
+            updated_by=admin.id,
+        )
+        db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return {
+        "rule": {
+            "scope_type": rule.scope_type,
+            "scope_value": rule.scope_value,
+            "display_label": rule.display_label,
+            "is_restricted": rule.is_restricted,
+            "allowed_user_ids": list(rule.allowed_user_ids_json or []),
+        }
+    }
+
+
 # ---------------------------------------------------------------------------
 # Custom Group Keys (Project / Interest Groups)
 # ---------------------------------------------------------------------------
 
 @app.get("/api/groups")
-def api_list_groups(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def api_list_groups(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    restricted_groups, _ = _load_restricted_rules(db)
     groups = db.query(GroupKey).options(joinedload(GroupKey.creator)).order_by(GroupKey.name.asc()).all()
     counts = dict(
         db.query(PaperGroup.group_key_id, func.count(PaperGroup.paper_id))
         .group_by(PaperGroup.group_key_id)
         .all()
     )
-    return {"groups": [_serialize_group(g, counts.get(g.id, 0)) for g in groups]}
+    visible = [g for g in groups if _can_user_access_group(user, g.id, restricted_groups)]
+    return {
+        "groups": [
+            _serialize_group(g, counts.get(g.id, 0), is_restricted=(g.id in restricted_groups))
+            for g in visible
+        ]
+    }
 
 
 @app.post("/api/groups")
@@ -1020,7 +1246,7 @@ def api_list_papers(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    papers = (
+    all_papers = (
         db.query(Paper)
         .options(
             joinedload(Paper.uploader),
@@ -1034,15 +1260,22 @@ def api_list_papers(
         .all()
     )
 
-    # Build library-wide facets before applying filters so filter pills remain discoverable
+    restricted_groups, restricted_topics = _load_restricted_rules(db)
+    papers = [p for p in all_papers if _can_user_access_paper(user, p, restricted_groups, restricted_topics)]
+
+    # Build library-wide facets strictly from papers visible to this user
     topics_set: set[str] = set()
     domains_set: set[str] = set()
     journals_set: set[str] = set()
     institutions_set: set[str] = set()
     authors_set: set[str] = set()
     uploaders_map: dict[str, str] = {}
+    visible_g_counts: dict[str, int] = {}
 
     for p in papers:
+        for link in (p.group_links or []):
+            if link.group_key:
+                visible_g_counts[link.group_key.id] = visible_g_counts.get(link.group_key.id, 0) + 1
         for t in p.topics_json or []:
             topics_set.add(str(t))
         for d in p.domain_tags_json or []:
@@ -1145,11 +1378,7 @@ def api_list_papers(
         filtered.sort(key=lambda x: (x.title or "").lower())
 
     all_groups = db.query(GroupKey).options(joinedload(GroupKey.creator)).order_by(GroupKey.name.asc()).all()
-    g_counts = dict(
-        db.query(PaperGroup.group_key_id, func.count(PaperGroup.paper_id))
-        .group_by(PaperGroup.group_key_id)
-        .all()
-    )
+    visible_groups = [g for g in all_groups if _can_user_access_group(user, g.id, restricted_groups)]
 
     return {
         "papers": [
@@ -1164,8 +1393,12 @@ def api_list_papers(
         ],
         "total_in_library": len(papers),
         "facets": {
-            "group_keys": [_serialize_group(g, g_counts.get(g.id, 0)) for g in all_groups],
+            "group_keys": [
+                _serialize_group(g, visible_g_counts.get(g.id, 0), is_restricted=(g.id in restricted_groups))
+                for g in visible_groups
+            ],
             "topics": sorted(topics_set),
+            "restricted_topics": sorted(restricted_topics.keys()) if user.role == "admin" else [],
             "domains": sorted(domains_set),
             "journals": sorted(journals_set),
             "institutions": sorted(institutions_set),
@@ -1197,6 +1430,10 @@ def api_get_paper(
     )
     if not paper:
         raise HTTPException(status_code=404, detail="Paper not found.")
+    if user.role != "admin":
+        rg, rt = _load_restricted_rules(db)
+        if not _can_user_access_paper(user, paper, rg, rt):
+            raise HTTPException(status_code=403, detail="You do not have permission to view this paper.")
     read_rows = (
         db.query(ReadProgress.block_key)
         .filter(ReadProgress.paper_id == paper.id, ReadProgress.user_id == user.id)
@@ -1452,6 +1689,14 @@ async def api_import_synthesis(
 
     # Save any uploaded figure PNGs to per-paper figures/ (or private cloud bucket) and bind image_url
     folder = paper_folder_name(paper.suggested_local_filename, paper.id)
+    if payload.pdf_base64:
+        raw_pdf = base64.b64decode(payload.pdf_base64)
+        if len(raw_pdf) > get_settings().max_pdf_bytes:
+            raise HTTPException(status_code=413, detail="PDF exceeds maximum allowed size.")
+        await figure_storage.save_pdf(paper.id, raw_pdf, folder_name=folder)
+        paper.has_pdf = True
+        db.commit()
+
     if payload.figures_base64:
         saved_urls: dict[str, str] = {}
         for fname, b64_str in payload.figures_base64.items():
@@ -1559,14 +1804,7 @@ def api_update_paper(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = (
-        db.query(Paper)
-        .options(joinedload(Paper.group_links))
-        .filter(Paper.id == paper_id)
-        .first()
-    )
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
 
     # Per-user reading status (never overwrites other users' read/unread status)
     if payload.reading_status is not None:
@@ -1621,6 +1859,7 @@ def api_remove_group_from_paper(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _require_paper_access(db, user, paper_id)
     link = (
         db.query(PaperGroup)
         .filter(PaperGroup.paper_id == paper_id, PaperGroup.group_key_id == group_id)
@@ -1639,9 +1878,7 @@ async def api_delete_paper(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
     if paper.uploaded_by != user.id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Only the uploader or an admin can delete this paper.")
 
@@ -1670,8 +1907,7 @@ def api_create_note(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not db.query(Paper.id).filter(Paper.id == paper_id).first():
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    _require_paper_access(db, user, paper_id)
     note = Note(
         paper_id=paper_id,
         user_id=user.id,
@@ -1757,9 +1993,7 @@ def api_create_comment(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
 
     section_ref = payload.section_ref.strip() or "General"
     quote = (payload.quote or "").strip() or None
@@ -1833,8 +2067,7 @@ def api_create_highlight(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not db.query(Paper.id).filter(Paper.id == paper_id).first():
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    _require_paper_access(db, user, paper_id)
     color = payload.color.strip().lower()
     if color not in {"yellow", "green", "blue", "pink"}:
         color = "yellow"
@@ -1888,8 +2121,7 @@ def api_toggle_read_block(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not db.query(Paper.id).filter(Paper.id == paper_id).first():
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    _require_paper_access(db, user, paper_id)
     key = payload.block_key.strip()
     existing = (
         db.query(ReadProgress)
@@ -1923,8 +2155,7 @@ def api_bulk_read_blocks(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not db.query(Paper.id).filter(Paper.id == paper_id).first():
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    _require_paper_access(db, user, paper_id)
     keys = [k.strip() for k in payload.block_keys if k and k.strip()]
     if keys:
         existing_rows = (
@@ -1961,9 +2192,7 @@ def api_upsert_correction(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
     fp = payload.field_path.strip()
     existing = (
         db.query(SynthesisCorrection)
@@ -2030,9 +2259,7 @@ def api_add_deep_dive(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
     entries = list(_load_paper_deep_dives(paper, db=db))
     existing_ids = {str(e.get("id", "")) for e in entries}
 
@@ -2077,9 +2304,7 @@ def api_import_deep_dives(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
     incoming = [e for e in payload.entries if isinstance(e, dict) and e.get("question") and e.get("answer")]
     if not incoming:
         raise HTTPException(status_code=400, detail="No valid deep dive entries found in payload.")
@@ -2111,9 +2336,7 @@ def api_delete_deep_dive(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    paper = _require_paper_access(db, user, paper_id)
     entries = list(_load_paper_deep_dives(paper, db=db))
     target = next((e for e in entries if str(e.get("id")) == entry_id), None)
     if not target:
@@ -2139,27 +2362,55 @@ def api_delete_deep_dive(
     return {"ok": True, "deep_dives": remaining}
 
 
+@app.get("/api/papers/{paper_id}/pdf")
 @app.get("/api/papers/{paper_id}/local-pdf")
-def api_get_local_pdf(
+async def api_get_paper_pdf(
     paper_id: str,
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Serve the local PDF inline ONLY when running locally (never in cloud Supabase mode)."""
-    if get_settings().use_supabase_storage:
-        raise HTTPException(status_code=404, detail="Local PDF viewing is only available in local mode.")
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found.")
+    """Serve the paper's PDF inline to any authenticated user with access (works in both cloud & local modes)."""
+    paper = _require_paper_access(db, user, paper_id)
     folder = paper_folder_name(paper.suggested_local_filename, paper.id)
-    pdf_path = figure_storage.local_pdf_path(folder)
-    if not pdf_path.exists():
-        raise HTTPException(status_code=404, detail="Local PDF file not found in data folder.")
-    return FileResponse(
-        path=pdf_path,
+    pdf_bytes = await figure_storage.read_pdf(paper.id, folder_name=folder)
+    if pdf_bytes is None:
+        raise HTTPException(status_code=404, detail="PDF file not available for this paper yet.")
+    dl_name = paper.suggested_local_filename or f"{folder}.pdf"
+    if not dl_name.lower().endswith(".pdf"):
+        dl_name = f"{dl_name}.pdf"
+    return Response(
+        content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{pdf_path.name}"'},
+        headers={
+            "Content-Disposition": f'inline; filename="{dl_name}"',
+            "Cache-Control": "private, max-age=3600",
+        },
     )
+
+
+@app.post("/api/papers/{paper_id}/pdf")
+async def api_upload_paper_pdf(
+    paper_id: str,
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload or replace the shared PDF for an existing paper (stored privately in Supabase or local data/)."""
+    paper = _require_paper_access(db, user, paper_id)
+    pdf_bytes = await file.read()
+    settings = get_settings()
+    if not pdf_bytes or len(pdf_bytes) > settings.max_pdf_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"PDF must be non-empty and under {settings.max_pdf_bytes // (1024 * 1024)} MB.",
+        )
+    if not pdf_bytes[:5].startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Uploaded file does not appear to be a valid PDF.")
+    folder = paper_folder_name(paper.suggested_local_filename, paper.id)
+    await figure_storage.save_pdf(paper.id, pdf_bytes, folder_name=folder)
+    paper.has_pdf = True
+    db.commit()
+    return api_get_paper(paper.id, user=user, db=db)
 
 
 # ---------------------------------------------------------------------------
@@ -2170,11 +2421,11 @@ def api_get_local_pdf(
 async def api_get_figure(
     paper_id: str,
     filename: str,
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
-    folder = paper_folder_name(paper.suggested_local_filename, paper.id) if paper else paper_id
+    paper = _require_paper_access(db, user, paper_id)
+    folder = paper_folder_name(paper.suggested_local_filename, paper.id)
     try:
         png_bytes = await figure_storage.read_png(paper_id, filename, folder_name=folder)
     except ValueError:
